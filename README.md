@@ -1,4 +1,4 @@
-# Presearch 2.1.0
+# Presearch 2.2.0
 Python 3.10+ 标准库。只运行 bench.py。已有 pool01 无需复制或重新准备，不要把旧代码覆盖到这里。仅处理获准发给 OpenRouter 的数据。只用一个进程。
 
 ## 已有项目
@@ -50,3 +50,10 @@ run 遇到数量不匹配会写 review 并跳过该题，单次累计两次校�
     py bench.py collect ..\queries_zh100.jsonl ..\tavily_pool --approve CODE --max-searches 100
 
 单进程。每次最多 100 次新搜索，达到上限或额度恢复后重复首条命令续跑，无需再次批准。中间结果只写本地 cache，最终至少两段不同正文的任务写入 tasks.jsonl，其余写入 excluded.jsonl。正文不同不保证来源独立。复核仅决定是否继续采集，不会把样本自动当作金标。长正文在后续标注前需另估上下文容量和费用。
+
+## 2.2.0 冻结检索组离线审计
+
+    py bench.py audit-agent AGENT.zip --exclude SINGLE.zip
+
+只读取本地 ZIP，输出聚合统计，--exclude 为可选的对照包，只计重叠，不改数据。按根问题、调用顺序、原调用 ID、分支与阶段匹配 search_calls，在同次调用内合并规范化后相同的检索词，不跨调用合并。calls 含失败，直方图仅覆盖至少一个成功非空查询的匹配调用。若每次只记录一条 query，需要核对同批并发组标识，不可据此断言没有跨查询重复。
+exact_url 按去除两端空白后的 URL，normalized_body 按规范化正文计算。先在每个查询内去重，再对至少两个不同检索词有该类数据的调用，累计 duplicate_pairs（各路集合大小之和减并集大小）和 query_item_pairs（各路集合大小之和）。两者之比是可去重条目比例，非语义冗余或 Token 节省率。roots_with_multi_query_multi_body_call 要求至少两个不同检索词都有正文、组内至少两种正文。对照统计按根问题 ID 计数，不排除近重复和模型预训练泄漏。检索快照可能为重跑结果，不保证等于当时模型所见。

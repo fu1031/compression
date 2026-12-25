@@ -8,7 +8,7 @@ from label import annotate, VERSION, RULE, PLAN, LABEL, CHECK
 from prepare import build
 from provider import Client, MODELS, Missing, write
 
-RELEASE = "2.1.0"
+RELEASE = "2.2.0"
 SCHEMA = "one-key-per-need-v1.1"
 
 
@@ -145,6 +145,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=RELEASE)
     sub = parser.add_subparsers(dest="action", required=True)
+    p = sub.add_parser(
+        "audit-agent", help="Offline frozen-call overlap and leakage audit"
+    )
+    p.add_argument("archive", type=Path)
+    p.add_argument("--exclude", type=Path)
     p = sub.add_parser("prepare")
     p.add_argument("input", type=Path)
     p.add_argument("pool", type=Path)
@@ -171,6 +176,13 @@ def main() -> None:
     args = parser.parse_args()
     if getattr(args, "details", False) and not args.task:
         parser.error("--details requires --task")
+    if args.action == "audit-agent":
+        from agent_audit import audit
+
+        print(
+            json.dumps(audit(args.archive, args.exclude), ensure_ascii=False, indent=2)
+        )
+        return
     if args.action == "collect":
         from retrieval import collect
 
