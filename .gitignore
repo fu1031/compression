@@ -6,3 +6,9 @@ __pycache__/
 pool*/
 annotations/
 *.bundle
+
+*.pending
+*.tmp
+cache/
+responses/
+pilot_review.txt

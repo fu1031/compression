@@ -8,7 +8,7 @@ from label import annotate, VERSION, RULE, PLAN, LABEL, CHECK
 from prepare import build
 from provider import Client, MODELS, Missing, write
 
-RELEASE = "2.0.2"
+RELEASE = "2.1.0"
 SCHEMA = "one-key-per-need-v1.1"
 
 
@@ -148,6 +148,13 @@ def main() -> None:
     p = sub.add_parser("prepare")
     p.add_argument("input", type=Path)
     p.add_argument("pool", type=Path)
+    p = sub.add_parser(
+        "collect", help="Public query retrieval with mandatory pilot review"
+    )
+    p.add_argument("input", type=Path)
+    p.add_argument("pool", type=Path)
+    p.add_argument("--approve")
+    p.add_argument("--max-searches", type=int, default=100)
     for name in ("inspect", "run"):
         p = sub.add_parser(name)
         p.add_argument("pool", type=Path)
@@ -164,6 +171,15 @@ def main() -> None:
     args = parser.parse_args()
     if getattr(args, "details", False) and not args.task:
         parser.error("--details requires --task")
+    if args.action == "collect":
+        from retrieval import collect
+
+        if args.max_searches < 1:
+            parser.error("Positive search cap required")
+        try:
+            return collect(args.input, args.pool, args.approve, args.max_searches)
+        except ValueError as e:
+            parser.error(str(e))
     if args.action == "prepare":
         return build(args.input, args.pool)
     if args.count < 1:
