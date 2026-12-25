@@ -1,0 +1,8 @@
+__pycache__/
+*.json
+*.jsonl
+*.gz
+.env*
+pool*/
+annotations/
+*.bundle
