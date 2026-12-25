@@ -95,3 +95,50 @@ class Tests(unittest.TestCase):
         flags = []
         convert(self.x, dict(self.a, facts=[dict(self.fact, kind=" KEY ")]), 1, flags)
         self.assertIn("normalized_kind", flags)
+
+    def test_inspection_before_rejection(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from label import LABEL
+        from unittest.mock import patch
+
+        x = self.x
+        cache = self.pool / "openrouter_old" / "cache"
+        cache.mkdir(parents=True)
+        (self.pool / "tasks.jsonl").write_text(json.dumps(x))
+        q = dict(question=x["question"], state=x["state"])
+        plan = dict(needs=["N1", "N2"], risk="")
+        a = dict(
+            facts=[
+                dict(self.fact, kind="new_role", claim="private_claim"),
+                dict(self.fact, kind="other_role", groups=[]),
+            ],
+            risk="private_risk",
+        )
+        for ins, pay, obj in [
+            (PLAN, q, plan),
+            (LABEL, dict(**q, needs=plan["needs"], docs=x["docs"]), a),
+        ]:
+            key = hashlib.sha256(body_for("A", ins, pay)).hexdigest()
+            (cache / (key + ".json")).write_text(json.dumps(obj))
+        for details in [False, True]:
+            out = StringIO()
+            with redirect_stdout(out), patch(
+                "provider.request.build_opener", side_effect=AssertionError()
+            ):
+                run(self.pool, 0, 1, x["id"], details)
+            self.assertIn("unknown=2", out.getvalue())
+            for field in (
+                "new_role",
+                "other_role",
+                "private_claim",
+                "private_risk",
+                '"unique": 1',
+                '"groups": 0',
+            ):
+                self.assertEqual(field in out.getvalue(), details)
+        self.assertFalse((self.pool / "annotations").exists())
+
+    def test_details_never_online(self):
+        with self.assertRaises(ValueError):
+            run(self.pool, 1, 1, self.x["id"], True)
