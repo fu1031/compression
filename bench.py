@@ -8,7 +8,7 @@ from label import annotate, VERSION, RULE, PLAN, LABEL, CHECK
 from prepare import build
 from provider import Client, MODELS, Missing, write
 
-RELEASE = "2.3.0"
+RELEASE = "2.4.0"
 SCHEMA = "one-key-per-need-v1.1"
 
 

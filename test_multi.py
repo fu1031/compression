@@ -67,3 +67,49 @@ class TestMulti(TestCase):
         ]
         with self.assertRaises(ValueError):
             annotate(self.t, api, {})
+
+    def test_probes(self):
+        import rubric
+
+        ev = compile_paths(self.t, self.p, self.raw([[self.a, self.b], [self.c]]))
+        self.assertEqual(rubric.probe(ev, self.t["docs"], "0:0:3"), [])
+        self.assertEqual(rubric.probe(ev, self.t["docs"], "0:0:3,1:0:5"), ["n1"])
+        self.assertEqual(rubric.probe(ev, self.t["docs"], "2:0:7"), ["n1"])
+        with self.assertRaises(ValueError):
+            rubric.probe(ev, self.t["docs"], "2:0:8")
+
+    def test_occurrences(self):
+        import rubric
+
+        self.assertEqual(rubric.locate("abcdabc", "abc", 2), 4)
+        for j in (None, 0, True, 3):
+            with self.assertRaises(ValueError):
+                rubric.locate("abcdabc", "abc", j)
+
+    def test_judge(self):
+        import rubric
+
+        for val in ("uncertain", "fail", True):
+            with self.assertRaises(ValueError):
+                rubric.accept(
+                    {
+                        "scores": dict(dict.fromkeys(rubric.AXES, "pass"), binding=val),
+                        "issues": [],
+                    }
+                )
+
+    def test_frozen(self):
+        import rubric
+
+        api = Mock()
+        api.ask.side_effect = [
+            self.raw([[self.c]]),
+            dict(scores=dict.fromkeys(rubric.AXES, "pass"), issues=[]),
+        ]
+        r = {}
+        annotate(self.t, api, r, v2=True, frozen=self.p)
+        self.assertEqual(r["status"], "verified_draft")
+        self.assertEqual(api.ask.call_count, 2)
+        self.assertEqual(
+            r["evidence"]["evidence_units"]["2@0-7"]["context_span"], [0, 7]
+        )

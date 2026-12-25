@@ -3,6 +3,7 @@
 import argparse, hashlib, json, math, re
 from pathlib import Path
 from common import Row, rows, require
+import rubric
 from provider import Client, MODELS, write
 
 VERSION = "multi-v1"
@@ -70,14 +71,8 @@ def compile_paths(task: Row, plan: Row, raw: Row) -> Row:
                 doc = e["doc"]
                 text = docs[doc]
                 quote = e["quote"]
-                start = text.find(quote)
-                require(
-                    string(quote)
-                    and string(e["fact"])
-                    and start >= 0
-                    and text.find(quote, start + 1) < 0,
-                    f"{doc}: absent or ambiguous quote",
-                )
+                require(string(e["fact"]), "empty fact")
+                start = rubric.locate(text, quote, e.get("occurrence"))
                 uid = f"{doc}@{start}-{start+len(quote)}"
                 require(uid not in ids, "duplicate span")
                 units[uid] = dict(
@@ -109,24 +104,34 @@ def compile_paths(task: Row, plan: Row, raw: Row) -> Row:
     )
 
 
-def annotate(t: Row, client: Client, record: Row) -> None:
+def annotate(
+    t: Row, client: Client, record: Row, *, v2: bool = False, frozen: Row | None = None
+) -> None:
     q = {"question": t["question"]}
     k = t["id"]
     record["stage"] = "needs"
-    p = record["plan"] = client.ask(k, "A", PLAN, q)
+    p = record["plan"] = frozen if frozen is not None else client.ask(k, "A", PLAN, q)
     require(p["risk"] == "", "needs risk")
     payload = dict(
         **q, needs=needs(p), docs=[dict(id=d["id"], text=d["text"]) for d in t["docs"]]
     )
     record["stage"] = "extract"
-    raw = record["raw"] = client.ask(k, "A", FIND, payload)
+    raw = record["raw"] = client.ask(k, "A", rubric.EXTRACT if v2 else FIND, payload)
     record["evidence"] = compile_paths(t, p, raw)
+    if v2:
+        docs = {d["id"]: d["text"] for d in t["docs"]}
+        for u in record["evidence"]["evidence_units"].values():
+            text = docs[u["doc_id"]]
+            u["context_span"] = [max(0, u["start"] - 60), min(len(text), u["end"] + 60)]
     require(raw["risk"] == "", "evidence risk")
     record["stage"] = "verify"
     v = record["verification"] = client.ask(
-        k, "B", VERIFY, dict(**payload, proposal=raw)
+        k, "B", rubric.VERIFY if v2 else VERIFY, dict(**payload, proposal=raw)
     )
-    require(v["pass"] is True and v["issues"] == [], "review rejected")
+    if v2:
+        rubric.accept(v)
+    else:
+        require(v["pass"] is True and v["issues"] == [], "review rejected")
     record["status"] = (
         "verified_draft"
         if any(
@@ -143,6 +148,20 @@ def register(sub: argparse._SubParsersAction) -> None:
         "multi", help="Frozen multi-document pilot. Offline unless --send is given."
     )
     p.add_argument("pool", type=Path)
+    p.add_argument(
+        "--v2", action="store_true", help="Use the new Teacher and six-axis reviewer"
+    )
+    p.add_argument(
+        "--compare-first",
+        action="store_true",
+        help="Only task 1; use its existing v1 needs and print paired diagnostics. Implies --v2.",
+    )
+    p.add_argument(
+        "--probe",
+        action="append",
+        default=[],
+        help="Local --compare-first check: doc:start:end,doc:start:end. Repeat for independent cases.",
+    )
     p.add_argument("--send", action="store_true")
     p.add_argument("--count", type=int, default=1)
     p.add_argument("--stop-usd", type=float, default=0)
@@ -155,17 +174,58 @@ def run(args: argparse.Namespace) -> None:
         and (0 < args.stop_usd if args.send else args.stop_usd == 0),
         "check count and budget",
     )
+    require(not args.probe or args.compare_first, "use --compare-first for probes")
+
+    def report(name: str, ev: Row) -> None:
+        print(name, rubric.metrics(ev))
+        for value in args.probe:
+            print(name, value, "covered", rubric.probe(ev, t["docs"], value))
+
     pool = args.pool
     tasks = rows(pool / "tasks.jsonl")
     require(len({t["id"] for t in tasks}) == len(tasks) > 0, "duplicate or empty pool")
     stamp = digest([VERSION, PLAN, FIND, VERIFY, MODELS, tasks])[:16]
+    frozen = None
+    v2 = args.v2 or args.compare_first
+    if args.compare_first:
+        require(args.count == 1, "comparison limited to task 1")
+        t = tasks[0]
+        require(re.fullmatch("[a-zA-Z0-9_-]+", t["id"]), "bad id")
+        path = pool / "annotations" / stamp / (t["id"] + ".json")
+        if not path.is_file():
+            raise SystemExit(f"No matching v1 result at {path}. No API calls.")
+        base = json.loads(path.read_text(encoding="utf8"))
+        require(
+            base["question_id"] == t["id"]
+            and base["question"] == t["question"]
+            and base["status"] == "verified_draft"
+            and base["evidence"] == compile_paths(t, base["plan"], base["raw"]),
+            "v1 mismatch",
+        )
+        report("baseline", base["evidence"])
+        frozen = base["plan"]
+    if v2:
+        stamp = digest(
+            ["multi-v2", PLAN, rubric.EXTRACT, rubric.VERIFY, MODELS, tasks]
+        )[:16]
     dest = pool / "annotations" / stamp
     client = Client(pool, args.stop_usd)
     pending = []
-    for t in tasks:
+    for t in (tasks[:1] if args.compare_first else tasks):
         require(re.fullmatch("[a-zA-Z0-9_-]+", t["id"]), "bad id")
         if not (dest / (t["id"] + ".json")).exists():
             pending.append(t)
+        elif args.compare_first:
+            saved = json.loads((dest / (t["id"] + ".json")).read_text(encoding="utf8"))
+            if "evidence" in saved:
+                require(saved["plan"] == frozen, "needs changed; cannot compare")
+                report("candidate", saved["evidence"])
+            print(
+                "saved",
+                saved["status"],
+                saved.get("comparison", {}),
+                saved.get("verification", {}),
+            )
     print(
         stamp,
         "total",
@@ -182,14 +242,21 @@ def run(args: argparse.Namespace) -> None:
             question_id=t["id"],
             question=t["question"],
             status="review",
-            version=VERSION,
+            version="multi-v2" if v2 else VERSION,
             models=MODELS,
             aggregation="ALL",
         )
         try:
-            annotate(t, client, rec)
+            annotate(t, client, rec, v2=v2, frozen=frozen)
         except (ValueError, KeyError, TypeError, AttributeError) as e:
             rec["error"] = str(e)
+        if args.compare_first and "evidence" in rec:
+            rec["comparison"] = dict(
+                baseline=rubric.metrics(base["evidence"]),
+                candidate=rubric.metrics(rec["evidence"]),
+            )
+            report("candidate", rec["evidence"])
+            print(rec.get("verification", {}))
         write(dest / (t["id"] + ".json"), rec)
         for field in ("plan", "evidence"):
             if field in rec:
