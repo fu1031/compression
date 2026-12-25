@@ -35,7 +35,11 @@ def body_for(role: str, instruction: str, payload: Row) -> bytes:
                 dict(role="system", content=label.RULE + instruction),
                 dict(role="user", content=json.dumps(payload, ensure_ascii=False)),
             ],
-            max_tokens=2048 if instruction == label.PLAN else 8192,
+            max_tokens=(
+                2048
+                if instruction == label.PLAN or instruction.startswith("[needs]")
+                else 8192
+            ),
             provider=dict(
                 data_collection="deny", max_price=dict(prompt=5, completion=30)
             ),
@@ -67,8 +71,12 @@ class Client:
     def ask(self, task: str, role: str, instruction: str, payload: Row) -> Row:
         step = (
             "plan"
-            if instruction == label.PLAN
-            else "check" if instruction == label.CHECK else "extract"
+            if instruction == label.PLAN or instruction.startswith("[needs]")
+            else (
+                "check"
+                if instruction == label.CHECK or instruction.startswith("[verify]")
+                else "extract"
+            )
         )
         body = body_for(role, instruction, payload)
         key = hashlib.sha256(body).hexdigest()

@@ -1,5 +1,19 @@
-# Presearch 2.2.0
+# Presearch 2.3.0
 Python 3.10+ 标准库。只运行 bench.py。已有 pool01 无需复制或重新准备，不要把旧代码覆盖到这里。仅处理获准发给 OpenRouter 的数据。只用一个进程。
+
+## 多篇标注校准
+
+数据和调用记录在本机保存。仓库不包含校准集。已有 2.3.0 解压目录的用户可以从仓库直接指向原 calibration 目录，保留 tasks.jsonl、annotations 和缓存。请按实际位置修改路径。
+
+    $cal = "D:\code\multi_annotator_2.3.0\calibration"
+    py bench.py --version
+    py bench.py multi $cal
+
+上面只检查进度。首次需要准备含 id、question、docs（每篇有 id 和 text）的 tasks.jsonl。确认数据允许外发并接受计费后，可选运行以下命令。
+
+    py bench.py multi $cal --send --count 1 --stop-usd 1
+
+每次从未处理任务中取下一题。费用为本次会话美元软停止线，最后一次请求可能超出。A 先根据问题列需求，再对正文抽取可替代的证据组合。B 查看提案并复核。verified_draft 仍需人工验收。遇 review 本批停止，下次将跳过已有记录，请先检查原因。结果按版本指纹放在 calibration 下的 annotations 目录。不要提交网页、问题、密钥或运行结果。
 
 ## 已有项目
 在新版源码目录的 PowerShell 中运行，按实际情况修改旧池路径。
