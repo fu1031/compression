@@ -119,10 +119,7 @@ def annotate(
     raw = record["raw"] = client.ask(k, "A", rubric.EXTRACT if v2 else FIND, payload)
     record["evidence"] = compile_paths(t, p, raw)
     if v2:
-        docs = {d["id"]: d["text"] for d in t["docs"]}
-        for u in record["evidence"]["evidence_units"].values():
-            text = docs[u["doc_id"]]
-            u["context_span"] = [max(0, u["start"] - 60), min(len(text), u["end"] + 60)]
+        attach_context(t, record)
     require(raw["risk"] == "", "evidence risk")
     record["stage"] = "verify"
     v = record["verification"] = client.ask(
@@ -141,6 +138,87 @@ def annotate(
         )
         else "no_key_evidence"
     )
+
+
+def attach_context(t: Row, record: Row) -> None:
+    if "evidence" in record:
+        docs = {d["id"]: d["text"] for d in t["docs"]}
+        for u in record["evidence"]["evidence_units"].values():
+            text = docs[u["doc_id"]]
+            u["context_span"] = [max(0, u["start"] - 60), min(len(text), u["end"] + 60)]
+
+
+def recover(
+    t: Row, saved: Row, dest: Path, frozen: Row, client: Client, send: bool, report
+) -> None:
+    """Repair a saved multi-v2 first task without any Teacher request."""
+    k = t["id"]
+    require(
+        saved.get("question_id") == k
+        and saved.get("question") == t["question"]
+        and saved.get("plan") == frozen
+        and saved.get("version") == "multi-v2"
+        and saved.get("error") == "ambiguous quote",
+        "expected matching ambiguous v2 draft",
+    )
+    raw = saved["raw"]
+    out = (
+        dest
+        / "recovery"
+        / (digest([saved, rubric.RESOLVE, MODELS])[:16])
+        / (k + ".json")
+    )
+    if out.is_file():
+        rec = json.loads(out.read_text(encoding="utf8"))
+    else:
+        options = rubric.locations(t, raw)
+        require(options, "no unresolved quote")
+        for idx, x in options.items():
+            print("quote", idx, x["doc"], repr(x["quote"]))
+            for c in x["choices"]:
+                print(c["occurrence"], c["start"], c["end"], repr(c["context"]))
+        if not send:
+            print("offline; source unchanged; no API calls")
+            return
+        require(raw["risk"] == "", "Teacher flagged risk, inspect raw locally")
+        payload = dict(
+            question=t["question"],
+            needs=needs(frozen),
+            docs=[dict(id=d["id"], text=d["text"]) for d in t["docs"]],
+            proposal=raw,
+            locations=options,
+        )
+        v = client.ask(k, "B", rubric.RESOLVE, payload)
+        rec = dict(
+            question_id=k,
+            question=t["question"],
+            version="multi-v2-recovery",
+            plan=frozen,
+            status="review",
+            source_digest=digest(saved),
+            verification=v,
+            models=MODELS,
+        )
+        try:
+            rec["raw"] = rubric.resolve(raw, options, v.get("occurrences"))
+            rec["evidence"] = compile_paths(t, frozen, rec["raw"])
+            attach_context(t, rec)
+            rubric.accept(v)
+            keys = {n["id"] for n in frozen["needs"] if n["role"] == "key"}
+            rec["status"] = (
+                "verified_draft"
+                if any(
+                    c["need_id"] in keys and c["satisfied_by"]
+                    for c in rec["evidence"]["coverage"]
+                )
+                else "no_key_evidence"
+            )
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            rec["error"] = str(exc)
+        write(out, rec)
+    if "evidence" in rec:
+        report("candidate", rec["evidence"])
+    print(rec["status"], rec.get("error", ""), rec["verification"], out)
 
 
 def register(sub: argparse._SubParsersAction) -> None:
@@ -162,6 +240,11 @@ def register(sub: argparse._SubParsersAction) -> None:
         default=[],
         help="Local --compare-first check: doc:start:end,doc:start:end. Repeat for independent cases.",
     )
+    p.add_argument(
+        "--recover-first",
+        action="store_true",
+        help="Show ambiguous positions in saved first v2 draft. With --send only B can be called.",
+    )
     p.add_argument("--send", action="store_true")
     p.add_argument("--count", type=int, default=1)
     p.add_argument("--stop-usd", type=float, default=0)
@@ -174,6 +257,8 @@ def run(args: argparse.Namespace) -> None:
         and (0 < args.stop_usd if args.send else args.stop_usd == 0),
         "check count and budget",
     )
+    if args.recover_first:
+        args.compare_first = True
     require(not args.probe or args.compare_first, "use --compare-first for probes")
 
     def report(name: str, ev: Row) -> None:
@@ -210,6 +295,12 @@ def run(args: argparse.Namespace) -> None:
         )[:16]
     dest = pool / "annotations" / stamp
     client = Client(pool, args.stop_usd)
+    if args.recover_first:
+        source = dest / (t["id"] + ".json")
+        if not source.is_file():
+            raise SystemExit(f"No saved v2 first draft at {source}; no requests sent")
+        saved = json.loads(source.read_text(encoding="utf8"))
+        return recover(t, saved, dest, frozen, client, args.send, report)
     pending = []
     for t in (tasks[:1] if args.compare_first else tasks):
         require(re.fullmatch("[a-zA-Z0-9_-]+", t["id"]), "bad id")

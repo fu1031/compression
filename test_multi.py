@@ -113,3 +113,46 @@ class TestMulti(TestCase):
         self.assertEqual(
             r["evidence"]["evidence_units"]["2@0-7"]["context_span"], [0, 7]
         )
+
+    def test_recovery_no_teacher_and_cached_result(self):
+        from multi import recover
+        import rubric, tempfile
+        from pathlib import Path
+
+        self.t["docs"][2]["text"] += "；" + self.c["quote"]
+        saved = dict(
+            question_id="x",
+            question=self.t["question"],
+            version="multi-v2",
+            plan=self.p,
+            error="ambiguous quote",
+            raw=self.raw([[self.c]]),
+        )
+        api = Mock()
+        api.ask.return_value = dict(
+            scores=dict.fromkeys(rubric.AXES, "pass"), occurrences={"1": 2}, issues=[]
+        )
+        report = Mock()
+        with tempfile.TemporaryDirectory() as d:
+
+            def replay(send):
+                recover(self.t, saved, Path(d), self.p, api, send, report)
+
+            replay(False)
+            api.ask.assert_not_called()
+            replay(True)
+            replay(True)
+            api.ask.assert_called_once()
+            self.assertEqual(api.ask.call_args.args[1], "B")
+            self.assertNotIn("occurrence", self.c)
+            self.assertIn("2@8-15", report.call_args.args[1]["evidence_units"])
+
+    def test_invalid_resolution(self):
+        import rubric
+
+        raw = self.raw([[self.c]])
+        self.t["docs"][2]["text"] *= 2
+        options = rubric.locations(self.t, raw)
+        for bad in [{}, {"1": None}, {"1": True}, {"1": 3}, {"1": 1, "2": 1}]:
+            with self.assertRaises(ValueError):
+                rubric.resolve(raw, options, bad)

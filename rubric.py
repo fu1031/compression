@@ -87,3 +87,61 @@ def probe(ev: Row, docs: list[Row], value: str) -> list[str]:
         for c in ev["coverage"]
         if any(set(p) <= hit for p in c["satisfied_by"])
     ]
+
+
+RESOLVE = (
+    VERIFY
+    + """
+附加任务：proposal 中有多个可能的引用位置。locations 的引用编号从1开始，按 coverage、路径、片段顺序展开。对每处结合原文和同路径其他片段，选择能正确绑定实体、时间和事实的位置。仅重复出现不构成支持，不能仅按先后猜测。若多个位置等价，任选一个并指出遗漏的替代证据；无法判断时填null并标binding为uncertain。按选定位置审核六维。额外返回 "occurrences":{"引用编号字符串":从1开始的出现序号或null}，仅含 locations 中所有编号。"""
+)
+
+
+def fragments(raw: Row):
+    """Stable quote numbering, including unambiguous spans."""
+    return [e for c in raw["coverage"] for path in c["paths"] for e in path]
+
+
+def locations(task: Row, raw: Row) -> Row:
+    docs = {d["id"]: d["text"] for d in task["docs"]}
+    result = {}
+    for index, e in enumerate(fragments(raw), 1):
+        text = docs[e["doc"]]
+        quote = e["quote"]
+        try:
+            locate(text, quote, e.get("occurrence"))
+        except ValueError as exc:
+            if str(exc) != "ambiguous quote":
+                raise ValueError(f"quote {index} {e['doc']}: {exc}") from exc
+            at = text.find(quote)
+            choices = []
+            while at >= 0:
+                end = at + len(quote)
+                choices.append(
+                    dict(
+                        occurrence=len(choices) + 1,
+                        start=at,
+                        end=end,
+                        context=text[max(0, at - 28) : end + 28],
+                    )
+                )
+                at = text.find(quote, at + 1)
+            result[str(index)] = dict(doc=e["doc"], quote=quote, choices=choices)
+    return result
+
+
+def resolve(raw: Row, options: Row, answers: Row) -> Row:
+    from copy import deepcopy
+
+    require(
+        isinstance(answers, dict) and set(answers) == set(options),
+        "missing or extra resolution",
+    )
+    copy = deepcopy(raw)
+    parts = fragments(copy)
+    for idx, n in answers.items():
+        require(
+            type(n) is int and 1 <= n <= len(options[idx]["choices"]),
+            f"unresolved quote {idx}",
+        )
+        parts[int(idx) - 1]["occurrence"] = n
+    return copy

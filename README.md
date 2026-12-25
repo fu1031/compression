@@ -1,5 +1,14 @@
-# Presearch 2.4.0
+# Presearch 2.4.1
 Python 3.10+ 标准库。只运行 bench.py。已有 pool01 无需复制或重新准备，不要把旧代码覆盖到这里。仅处理获准发给 OpenRouter 的数据。只用一个进程。
+
+## 2.4.1 首题重复引文恢复
+
+v2 首题如已报 ambiguous quote，保留原目录。从仓库执行以下离线命令，显示歧义引文、出现序号、坐标和上下文。不要在公开场合粘贴原文。
+
+    $cal = "D:\code\multi_annotator_2.3.0\calibration"
+    py bench.py multi $cal --recover-first
+
+可选追加 --send --stop-usd 1，仅请求 B 在候选位置中消歧并复核，可能产生费用。与普通 B 复核的提示不同，须单独记录。无法确认的保留 review。恢复结果写在原版本目录下 recovery 子目录，首次恢复后同命令重读，不改变原标注或覆盖旧结果。普通 --compare-first 仍读原记录。--probe 用法相同。
 
 ## 2.4 首题配对检查
 
